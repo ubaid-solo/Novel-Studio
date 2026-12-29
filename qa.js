@@ -5,16 +5,23 @@ window.addEventListener('error',e=>errors.push(current+' '+e.message+' line '+e.
 window.addEventListener('unhandledrejection',e=>errors.push(String(e.reason)))
 const check=(t,msg)=>{checks++;if(!t)errors.push(msg)}
 try{
-demo();let p=project(),c=chapter()
+render('Dashboard')
+check($$('[data-act="new-project"]').length===1,'single new novel')
+$('[data-act="demo"]').click();let p=project(),c=chapter()
 p.layers=[{name:'Example',id:uid(),features:[]}]
 p.maps=[{id:uid(),name:'Map',layers:[],pins:[]}]
 data.projects.push({...structuredClone(p),id:uid(),archived:true})
 data.trash=[{id:uid(),projectId:p.id,note:{id:uid(),title:'Test',body:''}}]
 p.undoBatch=[];p.records.Ledger[0].kind='Capital'
+data.projects.push({...structuredClone(p),id:uid(),title:'Second book',demo:false})
+render('Dashboard')
+check($$('.hero').length===1&&$$('.project').length===1,'one card per active novel')
+check(!/goal|this week|words today|manuscript words|today.s words/i.test(view.textContent),'dashboard cleanup')
 let seed=JSON.stringify(data)
 function reset(page){if(modal.open)modal.close();data=JSON.parse(seed);render(page)}
 for(let page of groups.flatMap(g=>g.pages)){
  reset(page)
+ check(!/writing goal|word target|today.s words|daily goal/i.test(view.textContent),page+' removed labels')
  let controls=()=>$$('button').filter(b=>!b.closest('dialog')&&!b.disabled)
  let list=controls().map((b,i)=>[i,b.dataset.act||b.dataset.cmd||b.dataset.go||b.id||b.textContent])
  for(let [i,key] of list){
