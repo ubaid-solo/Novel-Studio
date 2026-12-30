@@ -266,10 +266,13 @@ function planningPage(p,page){
  if(page==='Connections'){
   const names=p.cast||[...new Set(rows.flatMap(x=>[x.name,x.other]).filter(Boolean))]
   return head(page,'Character appearances',act('Add character','castAdd'))+deck(names.map((name,n)=>{
-   const ids=texts.flatMap((text,i)=>text.split(/[^\p{L}]+/u).includes(name==='Justin Bennett'?'Bennett':name.split(' ')[0])?[i]:[])
+   const first=name.split(' ')[0]
+   const unique=names.filter(n=>n.split(' ')[0]===first).length===1
+   const ids=texts.flatMap((text,i)=>text.includes(name)||unique&&text.split(/[^\p{L}]+/u).includes(name==='Justin Bennett'?'Bennett':first)?[i]:[])
+   const ties=[...new Set(rows.filter(x=>x.name===name||x.other===name).map(x=>x.body).filter(Boolean))]
    const portrait=n-9
    const face=portrait>=0&&portrait<8&&p.people?'<div class="portrait" style="background-image:var(--people);background-size:300% 300%;background-position:'+portrait%3*50+'% '+Math.floor(portrait/3)*50+'%"></div>':name==='Oren Peli'&&p.oren?'<img alt="Oren Peli" class="portrait" style="object-fit:cover;object-position:88% center" src="data:image/jpeg;base64,'+esc(p.oren)+'">':n===8&&p.gallery?galleryImage(13):picture(p,n<8?n:null)
-   return '<article class="card profile">'+(face||'<div class="initial">'+esc(name[0])+'</div>')+'<h3>'+esc(name)+'</h3><p>'+esc(p.bios?.[name]||'')+'</p><details><summary>'+ids.length+' chapter mentions</summary>'+badges(ids)+(name==='Oren Peli'?'<a href="https://forward.com/israel/116773/israeli-director-s-paranormal-hit/">Photo · The Forward, 2009</a>':'')+'</details></article>'
+   return '<article class="card profile">'+(face||'<div class="initial">'+esc(name[0])+'</div>')+'<h3>'+esc(name)+'</h3><p>'+esc(p.bios?.[name]||'')+'</p><details><summary>'+ids.length+' chapter mentions</summary>'+badges(ids)+ties.map(t=>'<p>'+esc(t)+'</p>').join('')+(name==='Oren Peli'?'<a href="https://forward.com/israel/116773/israeli-director-s-paranormal-hit/">Photo · The Forward, 2009</a>':'')+'</details></article>'
   }))
  }
  if(page==='Properties'||page==='Assets'){
@@ -596,7 +599,7 @@ function quickLines(kind,value,category='',interest='',bank=false){
  if(fee>n)throw Error('Interest cannot exceed the payment.')
  return [[key(dr),n-fee],[accounts[8],fee],[key(cr),-n]].filter(([,v])=>v)
 }
-function quickPost(p){
+function quickPost(p,draft){
  const options=Object.keys(postingTypes).map(k=>'<option>'+k+'</option>').join('')
  const dates=p.records?.Ledger?.map(x=>x.date).filter(Boolean).sort()
  ask('Add transaction',field('Transaction','<select name="kind" id="txn-kind">'+options+'</select>')+
@@ -609,7 +612,12 @@ function quickPost(p){
  const x={id:uid(),name:f.get('memo').trim(),date:f.get('date'),kind,lines:parts}
  if(!x.name)throw Error('Enter a description.')
  books([...(p.records?.Ledger||[]),x])
- commitChange(()=>{p.records??={};(p.records.Ledger??=[]).push(x)})
+ if(draft){
+  if(draft.hidden||p.records.Ledger.some(v=>v.importKey===draft.importKey))throw Error('Already processed.')
+  if(p.records.Ledger.some(v=>v.date===x.date&&linesForImport(v).some(n=>Math.abs(n)===Math.abs(parts[0][1])))&&!confirm('The ledger already has this amount on this date. Post a separate transaction?'))return
+  x.importKey=draft.importKey;x.chapter=draft.chapter
+ }
+ commitChange(()=>{p.records??={};(p.records.Ledger??=[]).push(x);if(draft)draft.hidden=true})
  },'Post entry')
  const update=()=>{
   const f=new FormData(modalForm),k=f.get('kind'),pair=postingTypes[k],box=$('#txn-preview')
@@ -619,6 +627,12 @@ function quickPost(p){
   try{box.innerHTML=quickLines(k,f.get('amount'),f.get('category'),f.get('interest'),f.get('wallet')==='Bank').map(([a,v])=>'<p>'+esc(a)+' · '+(v>0?'Debit ':'Credit ')+money(Math.abs(v))+'</p>').join('')+(p.cutoff&&f.get('date')>p.cutoff?'<p>Outside the current report date.</p>':'')}
   catch(e){box.textContent=f.get('amount')?e.message:''}
  }
+ if(draft){
+  const el=modalForm.elements
+  el.kind.value=draft.kind;el.memo.value=draft.name
+  el.amount.value=draft.currency===(p.unit||'USD')?(draft.value/100).toFixed(2):''
+  el.date.value=draft.date;el.wallet.value=draft.bank?'Bank':'Cash'
+ }
  $('#modal-fields').oninput=update
  update()
 }
@@ -627,9 +641,9 @@ function ledger(p){
  const line=(l,n)=>'<div class="row"><span>'+esc(l)+'</span><strong>'+money(n)+'</strong></div>'
  const split=k=>[...b.balances].filter(([a])=>a.startsWith(k+' / ')).map(([a,v])=>line(a.slice(k.length+3),k==='Income'?-v:v)).join('')
  const reversed=new Set(rows.filter(x=>x.reversal).map(x=>x.reversal))
- const history=b.entries.map(({x,parts,cash})=>'<div class="row"><div><small>'+esc(x.date||'Undated')+' · '+esc(x.kind||'Journal')+'</small><h3>'+esc(x.name)+'</h3>'+parts.map(([a,n])=>'<div>'+esc(a)+' · '+(n>0?'Dr ':'Cr ')+money(Math.abs(n))+'</div>').join('')+(x.body&&!x.lines?'<p>'+esc(x.body)+'</p>':'')+'</div><div>Cash + bank '+money(cash)+'</div>'+(x.reversal?'Reversal':reversed.has(x.id)?'Reversal posted':action('Reverse','reverse',x.id))+'</div>').join('')
+ const history=b.entries.map(({x,parts,cash})=>'<div class="row"><div><small>'+esc(x.date||'Undated')+' · '+esc(x.kind||'Journal')+'</small><h3>'+esc(x.name)+'</h3>'+(x.importKey?'<small>Auto · '+esc(p.chapters.find(c=>c.id===x.chapter)?.title||'Imported chapter')+'</small>':'')+parts.map(([a,n])=>'<div>'+esc(a)+' · '+(n>0?'Dr ':'Cr ')+money(Math.abs(n))+'</div>').join('')+(x.body&&!x.lines?'<p>'+esc(x.body)+'</p>':'')+'</div><div>Cash + bank '+money(cash)+'</div>'+(x.reversal?'Reversal':reversed.has(x.id)?'Reversal posted':action('Reverse','reverse',x.id))+'</div>').join('')
  return head('Ledger',esc(p.title)+' · '+esc(p.unit||'Story currency')+' · '+esc(p.cutoff?'Through '+p.cutoff:'All dates'),act('Add entry','quick-post',true)+act('Report date','cutoff')+act('Export journal','csv'))+
- '<details><summary>More ledger tools</summary>'+act('Post journal','journal')+act('Budget','budget')+act('Calculator','calc')+act('Export data','planning')+'</details><br>'+
+ reviewMoney(p)+'<details><summary>More ledger tools</summary>'+act('Post journal','journal')+act('Budget','budget')+act('Calculator','calc')+act('Export data','planning')+'</details><br>'+
  '<div class="grid two">'+fold('Cash & bank',line('Money in',b.receipts)+line('Money out',b.payments)+line('Available balance',b.cash)+line('Cash',b.balances.get(accounts[0])||0)+line(p.december?'Union Bank':'Bank',b.balances.get(accounts[9])||0)+'<p class="muted">Internal transfers are excluded from money in and out.</p>')+
  fold('Income & expenses',line('Income',b.income)+line('Expenses',b.expenses)+line('Net profit',b.income-b.expenses)+(p.budget?line('Budget remaining',safeSum(p.budget,-b.expenses)):'')+'<details><summary>By category</summary>'+split('Income')+split('Expense')+'</details>')+
  fold('Balance sheet',line('Assets',b.assets)+line('Liabilities',b.debt)+line('Receivables',b.balances.get(accounts[6])||0)+line('Payables',-(b.balances.get(accounts[7])||0))+line(p.december?'City National Bank loan':'Loan balance',-(b.balances.get(accounts[2])||0))+line('Equity including earnings',b.equity)+line('Difference',b.assets-b.debt-b.equity))+
@@ -875,25 +889,160 @@ function importSingle(title,content){
  if(!chapters.length)chapters.push({id:uid(),title,content,status:'Draft',scenes:[],notes:''})
  importChapters({id:uid(),title,chapters,author:'',archived:false,notes:[],lastChapter:chapters[0].id})
 }
+const importKey=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[’‘]/g,"'").replace(/[“”]/g,'"').replace(/\\([.$])/g,'$1').replace(/\s+/g,' ').trim()
+function storyDate(text){
+ const m=text.match(/\b(?:\d{4}-\d\d-\d\d|(?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}(?:st|nd|rd|th)?,? \d{4})\b/i)
+ if(!m)return ''
+ const raw=m[0].replace(/(\d)(st|nd|rd|th)\b/i,'$1')
+ const time=Date.parse(/^\d/.test(raw)?raw:raw+' UTC')
+ return Number.isFinite(time)?new Date(time).toISOString().slice(0,10):''
+}
+function importFacts(p,chapters){
+ const records=p.records??={}
+ const cast=p.cast??=[...new Set((records.Connections||[]).flatMap(x=>[x.name,x.other]).filter(Boolean))]
+ const timeline=records.Timeline??=[],journal=records.Ledger??=[]
+ const queue=p.moneyReview??=[]
+ const keys=new Set([...journal,...queue].map(x=>x.importKey).filter(Boolean))
+ const things=['Properties','Assets'].flatMap(k=>records[k]||[])
+ const canon=s=>importKey(s).replace(/^(the|an?) /,'').replace(/[^\p{L}\p{N}]+/gu,' ').trim()
+ const names=new Map(cast.map(n=>[canon(n),n]))
+ const aliases=new Map()
+ for(const item of things){
+  for(const label of [item.name,...(item.term||'').split('|')])if(label)aliases.set(canon(label),item)
+ }
+ const amounts=/((?:US)?[$]|£|€|USD\s*|PKR\s*|Rs\.?\s*)(\d[\d,]*(?:\.\d{1,2})?)\b(?:\s+(thousand|million|billion)\b)?/gi
+ for(const ch of chapters){
+  const lines=plain(ch.content).replace(/\\([.$])/g,'$1').split(/\n+/).map(x=>x.trim()).filter(Boolean)
+  const sentences=lines.flatMap(x=>x.split(/(?<=[.!?])\s+(?=[A-Z“"])/)).filter(Boolean)
+  const candidates=sentences.map((s,i)=>({s,i,score:
+   (/\b(bought|paid|met|hired|signed|purchased|sold|agreed|opened|discovered|received|decided|left|offered|accepted|refused|arrived|revealed|planned|called|learned|acquired|began|joined)\b/i.test(s)?4:0)+
+   (s.length>55?2:0)+(i===sentences.length-1?1:0)-(/^[“"]/.test(s)?2:0)
+  })).filter(x=>x.s.length>15&&(!storyDate(x.s)||x.s.length>45))
+  const summary=[...new Set(candidates.sort((a,b)=>b.score-a.score).slice(0,3).sort((a,b)=>a.i-b.i).map(x=>x.s))].join(' ')||lines.at(-1)||ch.title
+  ;(p.summaries??={})[ch.id]=ch.summary||(summary.length>520?summary.slice(0,517)+'…':summary)
+  const date=lines.map(storyDate).find(Boolean)||''
+  if(!timeline.some(x=>x.chapter===ch.id))timeline.push({id:uid(),chapter:ch.id,name:ch.title,date,body:p.summaries[ch.id]})
+  let day=date
+  for(const s of sentences){
+   if(storyDate(s)&&s.length<48)day=storyDate(s)
+   const people=s.match(/\b[A-Z][a-z]+(?:[-'][A-Z]?[a-z]+)?(?: [A-Z][a-z]+(?:[-'][A-Z]?[a-z]+)?){1,2}\b/g)||[]
+   for(const match of s.matchAll(/\b(?:hired|met|named|introduced|appointed) ([A-Z][a-z]{2,})\b/g)){
+    const first=match[1]
+    if(!people.some(n=>n.startsWith(first+' '))&&!cast.some(n=>n.split(' ')[0]===first)&&!['The','New','Mr','Mrs','Miss'].includes(first))people.push(first)
+   }
+   const related=[]
+   for(let person of people){
+    person=person.replace(/^(?:Then|When|After|Later|Before|At|On|The|Mr|Ms|Dr|Manager|Director|Officer|Agent|Meanwhile|As|But|With|For|From|In|By|Once|His|Her|Finally|Next|New|Young) /,'')
+    if(!person.includes(' ')&&!people.includes(person)||/\b(?:January|February|March|April|May|June|July|August|September|October|November|December|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Cinema|Studios?|Theater|Theatre|Pictures|Productions|Bank|Office|Company|House|Hotel|Building|Residence|Plaza|Mall|Street|Avenue|Road|Center|Park|Drive|Boulevard|Los Angeles|New York|Santa Monica|North Hollywood|California|Burbank|Chapter|Media|Entertainment|Music|Warehouse|Motors|Store|Restaurant|Tower|Heights|Pro|Camera|Model|Laptop|Phone|Guitar|Auditorium|Hall|Rocky Balboa)\b/.test(person))continue
+    if(!names.has(canon(person))&&!/\b(said|asked|replied|told|called|met|greeted|joined|hired|manager|director|lawyer|actor|producer|assistant|employee|friend|partner|introduced|arrived|walked|handed|signed|bought|paid|purchased|received|spoke|worked|smiled|nodded|stepped|entered|agreed|wrote|offered|visited|named|owner|accountant|salesman|investor|broker|sister|brother|wife|husband|hired|appointed)\b/i.test(s))continue
+    const key=canon(person)
+    if(!names.has(key)){
+     const short=cast.find(x=>!x.includes(' ')&&canon(x)===key.split(' ')[0])
+     if(short){names.set(key,short);continue}
+     cast.push(person);names.set(key,person)
+     ;(p.bios??={})[person]=s.slice(0,300)
+    }
+    related.push(names.get(key))
+   }
+   if(/\b(hired|met|joined|partner|friend|married|employed|introduced|works? for|working for|appointed|assistant|manager|brother|sister|wife|husband)\b/i.test(s)){
+    const mentioned=cast.filter(n=>related.includes(n)||s.split(/[^\p{L}]+/u).includes(n.split(' ')[0]))
+    if(mentioned.length===2){
+     const [name,other]=mentioned
+     const list=records.Connections??=[]
+     if(!list.some(x=>[x.name,x.other].includes(name)&&[x.name,x.other].includes(other)&&importKey(x.body)===importKey(s)))list.push({id:uid(),name,other,body:s,chapter:ch.id,date:day})
+    }
+   }
+   const cash=[...s.matchAll(amounts)]
+   const acquisition=/\b(bought|purchased|acquired|leased|rented|inherited|owns?|owned|signed a lease for|picked up|moved into|drove|parked|unboxed|carried|used)\b/i.exec(s)
+   const building=/\b(?:cinema|theat(?:er|re)|house|apartment|residence|building|warehouse|office|studio|hotel|mansion|condo|land|villa|property|lot|mall|shop|restaurant|store|plaza|complex)\b/i
+   const device=/\b(?:car|truck|van|wagon|sedan|suv|motorcycle|bike|laptop|computer|camera|projector|phone|smartphone|guitar|piano|microphone|printer|equipment|MacBook|iMac|iPhone|Volvo|Toyota|Honda|BMW|Ford|Mercedes|Audi|Nikon|Canon|Sony|Panasonic|Motorola|Samsung|Dell|Tesla|Chevrolet|iPod|BlackBerry)\b/i
+   let item
+   if(acquisition){
+    const tail=s.slice(acquisition.index+acquisition[0].length).trim()
+    let label=tail.split(/\s+(?:at|from|for|with|in|using|through|on|and|costing|worth|to|by|near)\s+|[,;!?]|\.(?:\s|$)/i)[0].replace(/^(?:(?:a|an|the|his|her|their|new|used|another|brand-new)\s+)+/i,'').replace(/^\$[\d,.]+\s*/,'').trim()
+    const tab=device.test(label)?'Assets':building.test(label)?'Properties':''
+    const key=canon(label)
+    if(tab&&key&&label.length<=90&&!/\b(?:tickets?|shares?|rights|supplies|parts|repairs?|insurance|fees?|rent|license|services?)\b/i.test(label)){
+     item=aliases.get(key)||[...aliases].find(([alias])=>alias.length>=5&&(' '+key+' ').includes(' '+alias+' '))?.[1]
+     if(item){
+      const terms=(item.term||item.name).split('|')
+      if(!terms.some(t=>canon(t)===key)&&key.length>=5)item.term=[...terms,label].join('|')
+     }else{
+      const subject=s.slice(0,acquisition.index).trim()
+      const who=subject.split(/\s+/).at(-1)
+      const possible=cast.filter(n=>n.split(' ')[0]===who)
+      const owner=cast.find(n=>subject===n||subject.endsWith(' '+n))||(possible.length===1?possible[0]:'')
+      item={id:uid(),name:label,term:label,body:s,owner,chapter:ch.id,date:day}
+      if(/^(bought|purchased|acquired)$/i.test(acquisition[0])&&cash.length===1&&!cash[0][3]&&/^(?:US\$|\$|USD)/i.test(cash[0][1]))item.price=cash[0][2].replaceAll(',','')
+      ;(records[tab]??=[]).push(item);aliases.set(key,item)
+     }
+    }
+   }
+   for(const m of cash){
+    const amount=Number(m[2].replaceAll(',',''))*({thousand:1e3,million:1e6,billion:1e9}[m[3]?.toLowerCase()]||1)
+    const value=Math.round(amount*100)
+    if(!Number.isSafeInteger(value)||value<=0)continue
+    const usd=/^(?:US\$|\$|USD)/i.test(m[1])
+    const currency=usd?'USD':m[1].trim().toUpperCase()
+    const key=[day,currency,value,canon(s.replace(amounts,' amount '))].join('|')
+    if(keys.has(key))continue
+    keys.add(key)
+    const income=!/\bpaid\b/i.test(s)&&/\b(received|collected|earned|sales|revenue)\b/i.test(s)
+    const kind=item&&/^(bought|acquired|purchased)$/i.test(acquisition[0])?'Property purchase':income?'Cash sale':'Paid expense'
+    const bank=/\b(bank|wire|checking)\b/i.test(s)
+    const row={id:uid(),importKey:key,chapter:ch.id,name:s,date:day,kind,value,currency,bank}
+    const similar=journal.some(x=>x.date===day&&linesForImport(x).some(v=>Math.abs(v)===value))||queue.some(x=>x.date===day&&x.value===value&&x.currency===currency)
+    const explicit=/^(?:The cinema|The company) (?:paid|received|collected) (?:US\$|\$|USD)/i.test(s)||
+     (p.cast.includes('Vance Wood')&&/^(?:Vance(?: Wood)?|The Second Cinema|Wood Entertainment(?: LLC)?) (?:paid|received|collected) (?:US\$|\$|USD)/i.test(s))
+    const uncertain=/\b(?:could|would|will|might|if|expected|projected|estimated?|about|approximately|due|balance|loan|debt|borrowed|refund|advance|deposit|transfer|shares?|investment|already|yesterday|last|previous|owed|pending|budget|plans?|total|instead|worth|per|monthly|million|thousand|billion)\b/i.test(s)
+    if(explicit&&day&&cash.length===1&&usd&&(!p.unit||p.unit==='USD')&&!uncertain&&!similar&&/\b(?:cash|bank|checking)\b/i.test(s)&&/\b(?:advertising|tickets?|concessions?|sales|rent|electricity|wages|salary|payroll|utilities|repairs?|supplies|maintenance)\b/i.test(s)){
+     row.lines=quickLines(kind,(value/100).toFixed(2),'','',bank)
+     journal.push(row)
+    }else queue.push({...row,similar})
+   }
+  }
+ }
+ books(journal)
+}
+function linesForImport(x){return lines(x).map(pair=>pair[1])}
+function reviewMoney(p){
+ const pending=(p.moneyReview||[]).filter(x=>!x.hidden&&p.chapters.some(c=>c.id===x.chapter))
+ if(!pending.length)return ''
+ return fold('Imported amounts',pending.map(x=>'<div class="row"><div><small>'+esc(x.date||'Undated')+' · '+esc(x.currency)+' '+(x.value/100).toFixed(2)+(x.similar?' · Possible duplicate':'')+'</small><p>'+esc(x.name)+'</p></div><div>'+action('Review','reviewMoney',x.id)+action('Dismiss','hideMoney',x.id)+'</div></div>').join(''),pending.length+' to review · excluded from balances')
+}
+
 function importChapters(book){
  const active=data.projects.filter(q=>!q.archived)
  const options=active.map(q=>'<option value="'+esc(q.id)+'" '+(q===project()?'selected':'')+'>'+esc(q.title)+' · '+q.chapters.length+' chapters</option>').join('')
  ask('Import '+book.chapters.length+' chapters',field('Destination','<select name="target">'+options+'<option value="">Create a separate novel</option></select>')+
- input('Title for a separate novel','newTitle',book.title)+'<p>Append in file order. Existing chapters stay unchanged. Exact duplicates are skipped.</p>',f=>{
+ input('Title for a separate novel','newTitle',book.title)+'<p>Append in file order. Existing chapters stay unchanged. Repeated text is skipped. Planning cards and clear cash or bank transactions are added automatically. Other amounts go to Ledger for review.</p>',f=>{
   const before=structuredClone(data)
   const q=active.find(x=>x.id===f.get('target'))
+  const bodies=new Set((q?.chapters||[]).flatMap(c=>[plain(c.content),q.baseline?.[c.id]]).map(importKey).filter(Boolean))
+  const incoming=book.chapters.filter(c=>{
+   const text=importKey(plain(c.content))
+   if(!text||bodies.has(text))return false
+   bodies.add(text);return true
+  })
+  if(!incoming.length){toast('No new chapter text to import.');return}
   if(q){
-   const incoming=book.chapters.filter(x=>!q.chapters.some(c=>c.title===x.title&&plain(c.content)===plain(x.content)))
-   if(!incoming.length){toast('These chapters already exist.');return}
    if(incoming.some(x=>q.chapters.some(c=>c.title===x.title))&&!confirm('Some titles already exist. Append the new versions as additional chapters?'))return
    q.chapters.push(...incoming)
    if(book.december&&!q.december)q.december=book.december
    data.projectId=q.id;data.chapterId=q.lastChapter=incoming[0].id
   }else{
+   book.chapters=incoming;book.lastChapter=incoming[0].id
    book.title=f.get('newTitle').trim()||book.title
    data.projects.push(book);data.projectId=book.id;data.chapterId=book.lastChapter
   }
-  if(!save()){data=before;toast('Unable to save import.');return}
+  try{
+   const target=q||book
+   target.baseline??={}
+   for(const ch of incoming)target.baseline[ch.id]=plain(ch.content)
+   importFacts(target,incoming)
+   if(!save())throw Error('Unable to save import.')
+  }catch(error){data=before;toast('Import cancelled. '+error.message);return}
+  toast(incoming.length+' chapters imported · Planning and ledger updated')
   go('Writing Editor')
  },'Import')
 }
@@ -1008,6 +1157,8 @@ case 'part':{let ch=p.chapters.find(v=>v.id===id);ask('Chapter details',input('P
 case 'spell':spelling(c);break
 case 'learn':(data.personal??=[]).push(id);if(save())spelling(c);break
 case 'jump':jump(p.records.Comments.find(x=>x.id===id));break
+case 'reviewMoney':quickPost(p,p.moneyReview.find(x=>x.id===id));break
+case 'hideMoney':commitChange(()=>{p.moneyReview.find(x=>x.id===id).hidden=true});break
 case 'quick-post':quickPost(p);break
 case 'journal':journal(p);break
 case 'budget':ask('Spending budget',input('Currency or fictional unit','unit',p.unit||'USD','text','required')+input('Budget','value',money(p.budget||0),'number','min="0.01" step=".01" required'),f=>commitChange(()=>{if(p.unit&&p.unit!==f.get('unit')&&p.records?.Ledger?.length)throw Error('Cannot change units on a posted ledger.');p.unit=f.get('unit');p.budget=amt(f.get('value'))}));break

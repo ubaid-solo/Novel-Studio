@@ -32,3 +32,11 @@ The full 22-phase requirements remain in progress. The editor uses browser editi
 ## Planning and month-end review
 
 Weeks start Monday and use chapter opening dates. The December report is a fixed snapshot. The journal, unlike the snapshot, responds to filters and new postings. Occupancy and daily receipts are estimates. Property and character badges show keyword mentions. The earlier draft field can contain imported Markdown. Keep local backups before importing.
+
+## Automatic chapter import
+
+Import runs locally when appending or creating a book. Repeated plain text in the batch, destination or saved baseline is skipped after case and whitespace normalization. A changed chapter with a matching title prompts before appending. No existing chapter is overwritten.
+
+The English-language rules select up to three source sentences for a summary, use the first recognized date for the timeline, and detect named people, relationships and purchases. Established cards are reused. Check inferred owners and names, especially for ambiguous aliases. Portraits are not generated during import.
+
+Explicit, dated USD cash or bank receipts and expenses with a recognized subject and category can post automatically. Other matches, including estimates and possible duplicate amounts, appear under Ledger → Imported amounts without affecting balances. Review or dismiss them there. Automatic journal entries are marked Auto and can be reversed. Editing or removing text never silently reverses posted transactions.
