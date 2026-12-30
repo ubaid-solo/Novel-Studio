@@ -61,7 +61,7 @@ const icons={dashboard:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="
 const ic=n=>`<svg class="icon" aria-hidden="true" viewBox="0 0 24 24">${icons[n]||icons.book}</svg>`;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
-const uid=()=>Math.random().toString(36).slice(2,11),dateKey=()=>new Date().toLocaleDateString('en-CA'),niceDate=()=>new Date().toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'});
+const uid=()=>Math.random().toString(36).slice(2,11),dateKey=()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10)},niceDate=()=>new Date().toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'});
 const fresh=()=>({projects:[],projectId:null,chapterId:null,theme:'dark',activity:{},trash:[],font:'Georgia',fontSize:18,paperSize:'A5',margin:20});
 let conflicted=false;window.addEventListener('storage',e=>{if(e.key==='novel-studio-minimal-v1'){conflicted=true;alert('Changes detected in another tab. Download a backup of unsaved changes and reload before editing.')}});let storageOK=true;function read(){if(window.studioDB)return window.studioDB.body||fresh();try{const raw=localStorage.getItem('novel-studio-minimal-v1');return raw?JSON.parse(raw):fresh()}catch(e){storageOK=false;return fresh()}}let data=read();if(!data||!Array.isArray(data.projects))data=fresh();migrateWorkspace(data);let current='Dashboard',showDetails=false,selectedNote=null,modalAction=null,toastTimer,importMode='';
 function migrateWorkspace(workspace){
@@ -169,7 +169,7 @@ document.addEventListener('paste',e=>{
 const action=(title,name,id)=>act(title,name,false,'data-id="'+esc(id)+'"')
 const input=(label,name,value='',type='text',attrs='')=>field(label,'<input name="'+name+'" value="'+esc(value)+'" type="'+type+'" '+attrs+'>')
 const area=(label,name,value='')=>field(label,'<textarea rows="5" name="'+name+'">'+esc(value)+'</textarea>')
-const money=n=>(n/100).toFixed(2)
+const money=n=>{const digits=String(Math.abs(n)).padStart(3,'0');return (n<0?'-':'')+digits.slice(0,-2)+'.'+digits.slice(-2)}
 function demo(){
 let q=data.projects.find(x=>x.demo&&!x.archived)
 if(!q){
@@ -256,35 +256,101 @@ m.set(a.name,(m.get(a.name)||0)+a.bp)
 }
 return [...m].filter(([,b])=>b).map(([n,b])=>n+' '+b/100+'%').join(', ')
 }
-const accounts=['Asset / Cash','Asset / Property','Liability / Loan','Equity / Capital','Income / Sales','Expense / General']
+const accounts=['Asset / Cash','Asset / Property','Liability / Loan','Equity / Capital','Income / Sales','Expense / General','Asset / Receivables','Liability / Payables','Expense / Interest','Asset / Bank','Expense / Payroll','Expense / Rent','Expense / Utilities','Expense / Other']
+const postingTypes={
+ 'Cash sale':[0,4],'Paid expense':[5,0],'Credit sale':[6,4],'Expense on credit':[5,7],
+ 'Collect receivable':[0,6],'Pay supplier':[7,0],'Loan received':[0,2],'Loan payment':[2,0],
+ 'Opening cash or capital':[0,3],'Owner withdrawal':[3,0],'Property purchase':[1,0],
+ 'Bank deposit':[9,0],'Bank withdrawal':[0,9],'Customer refund':[4,0],'Expense refund':[0,5]
+}
 function lines(x){
  if(x.lines)return x.lines
- const amount=Math.abs(x.amount),counter=accounts[({Property:1,Loan:2,Capital:3,Income:4,Expense:5})[x.kind]??(x.name==='Opening cash'?3:x.amount<0?5:4)]
+ const counter=accounts[({Property:1,Loan:2,Capital:3,Income:4,Expense:5})[x.kind]??(x.name==='Opening cash'?3:x.amount<0?5:4)]
  return [[accounts[0],x.amount],[counter,-x.amount]]
 }
-const amt=v=>{let s=String(v).trim();if(!/^\d+(\.\d{1,2})?$/.test(s))throw Error('Enter a positive amount with at most two decimals.');let [a,b='']=s.split('.'),n=Number(a+b.padEnd(2,'0'));if(!Number.isSafeInteger(n)||n<=0)throw Error('Invalid amount');return n}
+function amt(value){
+ const s=String(value).trim()
+ if(!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(s))throw Error('Use a positive amount with up to two decimals.')
+ const [a,b='']=s.replaceAll(',','').split('.'),n=Number(a+b.padEnd(2,'0'))
+ if(!Number.isSafeInteger(n)||n<=0)throw Error('Amount must be positive and within range.')
+ return n
+}
+function safeSum(a,b){
+ if(!Number.isSafeInteger(a+b))throw Error('Ledger total exceeds the supported range.')
+ return a+b
+}
 function books(rows,date){
- let balances=new Map(),debits=0,credits=0
- for(let x of rows){
- if(date&&x.date&&x.date>date)continue
- let total=0
- for(let [account,v] of lines(x)){
- if(!Number.isSafeInteger(v))throw Error('Invalid posting')
- balances.set(account,(balances.get(account)||0)+v)
- total+=v;if(v>0)debits+=v;else credits-=v
+ const balances=new Map(),entries=[]
+ let debits=0,credits=0,receipts=0,payments=0
+ for(const x of [...rows].sort((a,b)=>(a.date||'').localeCompare(b.date||''))){
+  if(date&&x.date&&x.date>date)continue
+  const parts=lines(x)
+  let total=0,cashChange=0
+  if(parts.length<2||new Set(parts.map(([k])=>k)).size<2)throw Error('Use two different accounts.')
+  for(const [account,v] of parts){
+   if(!Number.isSafeInteger(v)||!v||!/^(Asset|Liability|Equity|Income|Expense) \/ \S/.test(account))throw Error('Invalid posting in '+x.name)
+   balances.set(account,safeSum(balances.get(account)||0,v))
+   total=safeSum(total,v)
+   if(v>0)debits=safeSum(debits,v)
+   else credits=safeSum(credits,-v)
+   if(/^Asset \/ (Cash|Bank)(?:$| \/ )/i.test(account))cashChange=safeSum(cashChange,v)
+  }
+  if(total)throw Error('Debits and credits differ by '+money(Math.abs(total))+'.')
+  if(cashChange>0)receipts=safeSum(receipts,cashChange)
+  else payments=safeSum(payments,-cashChange)
+  entries.push({x,parts,cash:receipts-payments})
  }
- if(total||!Number.isSafeInteger(debits)||!Number.isSafeInteger(credits))throw Error('Unbalanced or oversized journal')
+ const sum=k=>[...balances].reduce((n,[key,x])=>key.startsWith(k+' / ')?safeSum(n,x):n,0)
+ const assets=sum('Asset'),debt=-sum('Liability'),expenses=sum('Expense'),income=-sum('Income'),equity=-sum('Equity')+income-expenses
+ if(assets!==debt+equity||debits!==credits)throw Error('The ledger does not balance.')
+ return {assets,debt,expenses,income,equity,debits,credits,balances,entries,receipts,payments,cash:receipts-payments}
+}
+function quickLines(kind,value,category='',interest='',bank=false){
+ const [dr,cr]=postingTypes[kind],n=amt(value)
+ const key=i=>i===0&&bank&&dr!==9&&cr!==9?accounts[9]:category.trim()&&(i===4||i===5)?accounts[i].split(' / ')[0]+' / '+category.trim():accounts[i]
+ const fee=kind==='Loan payment'&&interest.trim()&&!/^0+(\.0{1,2})?$/.test(interest.trim())?amt(interest):0
+ if(fee>n)throw Error('Interest cannot exceed the payment.')
+ return [[key(dr),n-fee],[accounts[8],fee],[key(cr),-n]].filter(([,v])=>v)
+}
+function quickPost(p){
+ const options=Object.keys(postingTypes).map(k=>'<option>'+k+'</option>').join('')
+ const dates=p.records?.Ledger?.map(x=>x.date).filter(Boolean).sort()
+ ask('Add transaction',field('Transaction','<select name="kind" id="txn-kind">'+options+'</select>')+
+ input('Description','memo','','text','required')+'<div class="grid two">'+input('Total amount','amount','','text','inputmode="decimal" required')+input('Story date','date',p.cutoff||dates?.at(-1)||dateKey(),'date','required')+'</div>'+
+ '<div id="txn-category">'+input('Income or expense category','category','','text','placeholder="Sales, payroll, electricity..."')+'</div>'+
+ '<div id="txn-interest" hidden>'+input('Interest included in total','interest','','text','inputmode="decimal" placeholder="0.00"')+'</div>'+
+ '<div id="txn-wallet">'+field('Payment account','<select name="wallet"><option>Cash</option><option>Bank</option></select>')+'</div>'+
+ '<div id="txn-preview" aria-live="polite"></div>',f=>{
+ const kind=f.get('kind'),parts=quickLines(kind,f.get('amount'),f.get('category'),f.get('interest'),f.get('wallet')==='Bank')
+ const x={id:uid(),name:f.get('memo').trim(),date:f.get('date'),kind,lines:parts}
+ if(!x.name)throw Error('Enter a description.')
+ books([...(p.records?.Ledger||[]),x])
+ commitChange(()=>{p.records??={};(p.records.Ledger??=[]).push(x)})
+ },'Post entry')
+ const update=()=>{
+  const f=new FormData(modalForm),k=f.get('kind'),pair=postingTypes[k],box=$('#txn-preview')
+  $('#txn-category').hidden=!pair.some(i=>i===4||i===5)
+  $('#txn-interest').hidden=k!=='Loan payment'
+  $('#txn-wallet').hidden=!pair.includes(0)||pair.includes(9)
+  try{box.innerHTML=quickLines(k,f.get('amount'),f.get('category'),f.get('interest'),f.get('wallet')==='Bank').map(([a,v])=>'<p>'+esc(a)+' · '+(v>0?'Debit ':'Credit ')+money(Math.abs(v))+'</p>').join('')+(p.cutoff&&f.get('date')>p.cutoff?'<p>Outside the current report date.</p>':'')}
+  catch(e){box.textContent=f.get('amount')?e.message:''}
  }
- let sum=k=>[...balances].reduce((n,[key,x])=>key.startsWith(k+' / ')?n+x:n,0)
- let assets=sum('Asset'),debt=-sum('Liability'),expenses=sum('Expense'),income=-sum('Income'),equity=-sum('Equity')+income-expenses
- return {assets,debt,expenses,income,equity,debits,credits,balances}
+ $('#modal-fields').oninput=update
+ update()
 }
 function ledger(p){
- let rows=p.records?.Ledger||[],b=books(rows,p.cutoff)
- let line=(l,n)=>'<div class="row"><span>'+esc(l)+'</span><strong>'+money(n)+'</strong></div>'
- return card('Accounts & reports','<div class="actions">'+act('Post journal','journal',true)+act('Budget','budget')+act('Report date','cutoff')+act('Calculator','calc')+act('Export journal','csv')+'</div><p>'+esc(p.unit||'Story currency')+' · '+esc(p.cutoff||'All dates')+' · Undated entries included</p>')+
- '<div class="grid two">'+card('Balance sheet',line('Assets',b.assets)+line('Liabilities',b.debt)+line('Equity including earnings',b.equity)+line('Difference',b.assets-b.debt-b.equity))+card('Income & expenses',line('Income',b.income)+line('Expenses',b.expenses)+line('Profit',b.income-b.expenses)+(p.budget?line('Budget remaining',p.budget-b.expenses):''))+'</div>'+
- card('Trial balance',Array.from(b.balances,([k,v])=>line(k+(v<0?' · Cr':' · Dr'),Math.abs(v))).join('')+line('Total journal debits',b.debits)+line('Total journal credits',b.credits))
+ const rows=p.records?.Ledger||[],b=books(rows,p.cutoff)
+ const line=(l,n)=>'<div class="row"><span>'+esc(l)+'</span><strong>'+money(n)+'</strong></div>'
+ const split=k=>[...b.balances].filter(([a])=>a.startsWith(k+' / ')).map(([a,v])=>line(a.slice(k.length+3),k==='Income'?-v:v)).join('')
+ const reversed=new Set(rows.filter(x=>x.reversal).map(x=>x.reversal))
+ const history=b.entries.map(({x,parts,cash})=>'<div class="row"><div><small>'+esc(x.date||'Undated')+' · '+esc(x.kind||'Journal')+'</small><h3>'+esc(x.name)+'</h3>'+parts.map(([a,n])=>'<div>'+esc(a)+' · '+(n>0?'Dr ':'Cr ')+money(Math.abs(n))+'</div>').join('')+(x.body&&!x.lines?'<p>'+esc(x.body)+'</p>':'')+'</div><div>Cash + bank '+money(cash)+'</div>'+(x.reversal?'Reversal':reversed.has(x.id)?'Reversal posted':action('Reverse','reverse',x.id))+'</div>').join('')
+ return head('Ledger',esc(p.title)+' · '+esc(p.unit||'Story currency')+' · '+esc(p.cutoff?'Through '+p.cutoff:'All dates'),act('Add entry','quick-post',true)+act('Post journal','journal'))+
+ '<div class="actions">'+act('Budget','budget')+act('Report date','cutoff')+act('Calculator','calc')+act('Export journal','csv')+act('Export data','planning')+'</div><br>'+
+ '<div class="grid two">'+card('Cash & bank',line('Money in',b.receipts)+line('Money out',b.payments)+line('Available balance',b.cash)+line('Cash',b.balances.get(accounts[0])||0)+line('Bank',b.balances.get(accounts[9])||0)+'<p class="muted">Internal transfers are excluded from money in and out.</p>')+
+ card('Income & expenses',line('Income',b.income)+line('Expenses',b.expenses)+line('Net profit',b.income-b.expenses)+(p.budget?line('Budget remaining',safeSum(p.budget,-b.expenses)):'')+'<details><summary>By category</summary>'+split('Income')+split('Expense')+'</details>')+
+ card('Balance sheet',line('Assets',b.assets)+line('Liabilities',b.debt)+line('Receivables',b.balances.get(accounts[6])||0)+line('Payables',-(b.balances.get(accounts[7])||0))+line('Loan balance',-(b.balances.get(accounts[2])||0))+line('Equity including earnings',b.equity)+line('Difference',b.assets-b.debt-b.equity))+
+ card('Trial balance',Array.from(b.balances,([k,v])=>line(k+(v<0?' · Cr':' · Dr'),Math.abs(v))).join('')+line('Journal debits',b.debits)+line('Journal credits',b.credits))+'</div><br>'+
+ card('Transactions',history||'<p>No transactions for these dates.</p>')
 }
 function commitChange(fn){
  let old=structuredClone(data)
@@ -292,7 +358,7 @@ function commitChange(fn){
  catch(err){data=old;render(current);toast(err.message)}
 }
 function journal(p){
- let opts=accounts.concat(p.accounts||[]).map(x=>'<option value="'+esc(x)+'"></option>').join('')
+ let opts=[...new Set([...accounts,...(p.accounts||[]),...books(p.records?.Ledger||[]).balances.keys()])].map(x=>'<option value="'+esc(x)+'"></option>').join('')
  ask('Post journal',input('Description','memo','','text','required')+input('Posting date','date',dateKey(),'date','required')+'<datalist id="accounts">'+opts+'</datalist><p>Pick an account or enter a new one using the same category / name format.</p>'+['Debit','Credit','Additional debit','Additional credit'].map((k,i)=>'<div class="grid two">'+input(k,'a'+i,i<2?accounts[i?3:0]:'','text','list="accounts"')+input('Amount','v'+i,'','number','step=".01" min="0.01" '+(i<2?'required':''))+'</div>').join(''),f=>{
  try{
  let l=[]
@@ -548,7 +614,7 @@ let rows=p.records?.[current]||[],extra='',intro={'Story Bible':'Characters, pla
 if(current==='World'){
 extra=tilePanel()+atlasPanel(p)+'<div class="actions">'+act('Blank grid','blank')+act('Coordinates','geo')+['Pins','Route','Region'].map(x=>act(x,'shape',(p.shape||'Pins')===x,'data-id="'+x+'"')).join('')+'</div><p class="muted">Routes and regions follow pin order. Coordinates use a full-world equirectangular grid. Use a matching image for alignment.</p>'+card(esc(p.mode||'Realistic')+' world', '<div class="actions">'+['Realistic','Fictional','Hybrid'].map(m=>act(m,'mode',p.mode===m,'data-id="'+m+'"')).join('')+'</div><p>Choose a local map image, then click to mark a place. Images are resized to save browser space.</p><input type="file" id="mapfile" accept="image/png,image/jpeg,image/webp"><div style="position:relative;margin-top:15px">'+(true?'<img id="atlas" alt="Story map" style="display:block;width:100%;cursor:crosshair;border-radius:14px" src="'+esc(p.map?.startsWith('data:image/jpeg;base64,')?p.map:'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="980" height="420"><defs><pattern id="g" width="35" height="35" patternUnits="userSpaceOnUse"><path d="M35 0H0V35" fill="none" stroke="#8e9989" opacity=".45"/></pattern></defs><rect width="100%" height="100%" fill="url(#g)"/></svg>'))+'">'+drawMap(p,rows)+rows.filter(x=>x.x!=null).map(x=>'<button data-act="inspect" data-id="'+esc(x.id)+'" title="'+esc(x.name)+'" style="position:absolute;padding:2px;min-height:16px;width:16px;height:16px;border-radius:50%;background:var(--accent);transform:translate(-50%,-50%);left:'+Number(x.x)+'%;top:'+Number(x.y)+'%"></button>').join(''):'')+'</div>')
 }
-if(current==='Ledger')extra=ledger(p)
+if(current==='Ledger'){try{html=ledger(p)}catch(e){html=head('Ledger',esc(e.message),act('Download backup','backup'))}break}
 html=head(current,intro,act('Export data','planning')+act(current==='Comments'?'Chapter comment':'Add entry',current==='Comments'?'comment':'entry',true))+extra+card(esc(p.title),[...rows].sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(x=>'<div class="row"><div style="overflow-wrap:anywhere;white-space:pre-wrap"><small>'+esc([x.date,x.time,x.who,x.place].filter(Boolean).join(' · '))+'</small><h3>'+esc(x.name)+(x.other?' → '+esc(x.other):'')+(x.amount!=null?' · '+esc(x.kind||'')+' '+(x.amount/100).toFixed(2):'')+'</h3><p>'+esc(x.body)+'</p>'+(x.values||[]).map(v=>'<p>'+esc(v.date)+' · '+money(v.amount)+'</p>').join('')+(x.anchor?.lost?'<small>Original selection changed</small>':'')+(x.owners?'<strong>'+esc(ownership(x))+'</strong><details><summary>Ownership history</summary>'+x.owners.map(v=>'<p>'+esc(v.date)+' · '+esc(ownership(x,v.date))+'</p>').join('')+'</details>':'')+'</div><div class="actions">'+(current==='Properties'?action('Ownership','owner',x.id)+action('Valuation','valuation',x.id):'')+(current==='Comments'?action('Reply','reply',x.id)+action('Reattach','reattach',x.id):'')+(x.chapter&&current==='Comments'?act(x.done?'Reopen':'Resolve','resolve',false,'data-id="'+esc(x.id)+'"')+action('Open','jump',x.id):'')+(x.derived?btn('Open properties','Properties'):current==='Ledger'?(x.reversal||rows.some(y=>y.reversal===x.id)?'Recorded':action('Reverse','reverse',x.id)):action('Edit','editRecord',x.id)+(x.owners?'':action('Delete','remove',x.id)))+'</div></div>').join('')||'<p class="muted">No entries yet.</p>')
 break}
 
@@ -556,7 +622,7 @@ break}
 function go(page){const h='#'+encodeURIComponent(page);if(location.hash===h){render(page)}else location.hash=h;window.scrollTo(0,0)}
 function setCount(){const c=chapter(),out=$('#editor-count');if(out&&c)out.textContent=`${nf(wc(c.content))} words · ${nf(plain(c.content).length)} characters`;const st=$('#save-status');if(st)st.innerHTML=`<span class="dot"></span>${storageOK?'Saved locally':'Not saved ,  download a backup'}`}
 function saveEditor(){const el=$('#paper'),c=chapter();if(!el||!c)return;if(el.innerHTML.includes('\u2014')){let w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),n;while(n=w.nextNode())if(n.data.includes('\u2014'))n.data=n.data.replaceAll('\u2014',', ')}const original=c.content;c.content=safeContent(el.innerHTML).replaceAll("\u2014",", ");if(original!==c.content){let p=project();remap(p,c,original);}save();setCount()}
-function ask(title,fields,onSubmit,label='Save'){if(typeof modal.showModal!=='function'){toast('Your browser does not support this dialog.');return}$('#modal-title').textContent=title;$('#modal-fields').innerHTML=fields;$('#modal-submit').textContent=label;modalAction=onSubmit;modal.showModal();setTimeout(()=>modal.querySelector('input,textarea,select')?.focus(),0)}
+function ask(title,fields,onSubmit,label='Save'){if(typeof modal.showModal!=='function'){toast('Your browser does not support this dialog.');return}$('#modal-title').textContent=title;$('#modal-fields').oninput=null;$('#modal-fields').innerHTML=fields;$('#modal-submit').textContent=label;modalAction=onSubmit;modal.showModal();setTimeout(()=>modal.querySelector('input,textarea,select')?.focus(),0)}
 function chapterMarkdown(filename,source){
  const text=source.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n')
  const headings=[...text.matchAll(/^#{1,6}[ \t]+(?:\*\*)?Chapter[ \t]+(\d+)[ \t]*[:.-][ \t]*(.+?)\s*$/gim)]
@@ -673,6 +739,7 @@ case 'geoOut':download('places.geojson',JSON.stringify({type:'FeatureCollection'
 case 'spell':spelling(c);break
 case 'learn':(data.personal??=[]).push(id);if(save())spelling(c);break
 case 'jump':jump(p.records.Comments.find(x=>x.id===id));break
+case 'quick-post':quickPost(p);break
 case 'journal':journal(p);break
 case 'budget':ask('Spending budget',input('Currency or fictional unit','unit',p.unit||'USD','text','required')+input('Budget','value',money(p.budget||0),'number','min="0.01" step=".01" required'),f=>commitChange(()=>{if(p.unit&&p.unit!==f.get('unit')&&p.records?.Ledger?.length)throw Error('Cannot change units on a posted ledger.');p.unit=f.get('unit');p.budget=amt(f.get('value'))}));break
 case 'cutoff':ask('Report through',input('Leave blank for all dates','date',p.cutoff||'','date'),f=>commitChange(()=>p.cutoff=f.get('date')));break
@@ -697,10 +764,18 @@ if(+f.get('cost')){try{amt(f.get('cost'))}catch(e){return toast(e.message)}}let 
 let link={name:x.name,body:(a.from||'Initial ownership')+' → '+a.name+' · '+a.bp/100+'%',date:a.date}
 ;(p.records.Timeline??=[]).push({...link,id:uid()})
 if(+f.get('cost'))(p.records.Ledger??=[]).push({...link,id:uid(),kind:'Property',amount:-amt(f.get('cost'))})
-if(!save())p.records=old;render(current)
+try{books(p.records.Ledger||[])}catch(e){p.records=old;toast(e.message);return}if(!save())p.records=old;render(current)
 },'Record transfer');break}
-case 'reverse':{let rows=p.records.Ledger,x=rows.find(x=>x.id===id);if(!rows.some(v=>v.reversal===id)&&confirm('Add an opposite entry?')){rows.push({...x,id:uid(),date:dateKey(),amount:x.amount==null?null:-x.amount,lines:lines(x).map(([k,n])=>[k,-n]),body:'Reverses '+x.name,name:'Reversal of '+x.name,reversal:id});save();render(current)}break}
-case 'csv':download('journal.csv',['Date,Description,Account,Debit,Credit',...(p.records?.Ledger||[]).flatMap(x=>lines(x).map(([key,v])=>[x.date,x.name,key,v>0?money(v):'',v<0?money(-v):''])).map(row=>row.map(t=>'"'+String(t||'').replace(/^[=+@-]/,"'$&").replaceAll('"','""')+'"').join(','))].join('\n'),'text/csv');break
+case 'reverse':{
+ const rows=p.records.Ledger,x=rows.find(v=>v.id===id)
+ if(!x||x.reversal||rows.some(v=>v.reversal===id))break
+ ask('Reverse transaction','<p>'+esc(x.name)+'</p>'+input('Reversal date','date',p.cutoff||x.date||dateKey(),'date','required min="'+esc(x.date||'')+'"'),f=>commitChange(()=>{
+ const date=f.get('date')
+ if(x.date&&date<x.date)throw Error('Reversal cannot precede the original entry.')
+ rows.push({id:uid(),date,lines:lines(x).map(([k,n])=>[k,-n]),name:'Reversal of '+x.name,reversal:id})
+ books(rows)
+ }),'Reverse');break}
+case 'csv':download('journal.csv',['Date,Description,Account,Debit,Credit',...books(p.records?.Ledger||[],p.cutoff).entries.flatMap(({x,parts})=>parts.map(([key,v])=>[x.date,x.name,key,v>0?money(v):'',v<0?money(-v):''])).map(row=>row.map(t=>'"'+String(t||'').replace(/^[=+@-]/,"'$&").replaceAll('"','""')+'"').join(','))].join('\n'),'text/csv');break
 case 'calc':ask('Calculator',input('First amount','x',0,'number','step="any" required')+'<select name="op"><option>+</option><option>-</option><option>×</option><option>÷</option><option>% of</option></select>'+input('Second amount','y',0,'number','step="any" required'),f=>{let x=+f.get('x'),y=+f.get('y'),n={'+':x+y,'-':x-y,'×':x*y,'÷':x/y,'% of':x*y/100}[f.get('op')];toast(Number.isFinite(n)?String(+n.toFixed(10)):'Invalid division')},'Calculate');break
 case 'blank':if(confirm('Replace the map background with a blank grid? Pins stay in place.')){delete p.map;save();render(current)}break
 case 'editRecord':{let x=p.records[current].find(x=>x.id===id);ask('Edit entry',input('Title','name',x.name,'text','required')+area('Notes','body',x.body)+input('Date','date',x.date,'date')+(current==='Timeline'?input('Participant','who',x.who)+input('Place','place',x.place)+input('Time','time',x.time,'time'):''),f=>{Object.assign(x,Object.fromEntries(f));save();render(current)});break}
@@ -715,16 +790,19 @@ case 'resolve':case 'remove':{let rows=p.records[current],x=rows.find(x=>x.id===
 case 'comment':case 'entry':{if(!c&&a==='comment'){toast('Select a chapter.');break}
 let k=a==='comment'?'Comments':current,sel=getSelection(),quote=k==='Comments'&&$('#paper')?.contains(sel.anchorNode)?sel.toString():''
 if(k==='Comments'&&!c){toast('Create a chapter first.');break}
-let anchor=quote?chapterAnchor(sel,quote):null;if(anchor&&p.pendingAnchor){let x=p.records.Comments.find(v=>v.id===p.pendingAnchor);if(x&&confirm('Attach this comment to the selected text?')){x.anchor=anchor;x.chapter=c.id;x.name=c.title+' · “'+quote+'”';delete p.pendingAnchor;save();go('Comments');break}delete p.pendingAnchor}ask(k,k==='Comments'?'<p>'+esc(c.title)+' · '+esc(quote)+'</p>':field(k==='Properties'?'Property':k==='Connections'?'From':'Name','<input name="name" required>')+(k==='Connections'?field('To','<input name="other" required>'):'')+(k==='Ledger'?field('Category','<select name="kind"><option>Income</option><option>Expense</option><option>Loan</option><option>Capital</option></select>')+field('Amount (negative for expense)','<input type="number" step=".01" name="amount" required>'):'')+field('Date','<input type="date" name="date">')+(k==='Timeline'?input('Participant','who')+input('Place','place')+input('Time','time','','time'):''),()=>{})
+let anchor=quote?chapterAnchor(sel,quote):null;if(anchor&&p.pendingAnchor){let x=p.records.Comments.find(v=>v.id===p.pendingAnchor);if(x&&confirm('Attach this comment to the selected text?')){x.anchor=anchor;x.chapter=c.id;x.name=c.title+' · “'+quote+'”';delete p.pendingAnchor;save();go('Comments');break}delete p.pendingAnchor}ask(k,k==='Comments'?'<p>'+esc(c.title)+' · '+esc(quote)+'</p>':field(k==='Properties'?'Property':k==='Connections'?'From':'Name','<input name="name" required>')+(k==='Connections'?field('To','<input name="other" required>'):'')+field('Date','<input type="date" name="date">')+(k==='Timeline'?input('Participant','who')+input('Place','place')+input('Time','time','','time'):''),()=>{})
 $('#modal-fields').insertAdjacentHTML('beforeend',field(k==='Properties'?'Owner, shares and notes':k==='Connections'?'Relationship':k==='Comments'?'Comment':'Notes','<textarea name="body" '+(k==='Comments'?'required':'')+'></textarea>'))
-modalAction=f=>{if(k==='Ledger'){try{amt(String(Math.abs(+f.get('amount'))))}catch(e){return toast(e.message)}}p.records??={};(p.records[k]??=[]).push({id:uid(),anchor,name:k==='Comments'?c.title+(quote?' · “'+quote+'”':''):f.get('name'),chapter:k==='Comments'?c.id:null,other:f.get('other'),body:f.get('body'),date:f.get('date'),who:f.get('who'),time:f.get('time'),place:f.get('place'),kind:f.get('kind'),amount:k==='Ledger'?(f.get('kind')==='Expense'?-1:1)*amt(String(Math.abs(+f.get('amount')))):null,x:el?.dataset.x,y:el?.dataset.y});if(save())go(k)};break}
+modalAction=f=>{p.records??={};(p.records[k]??=[]).push({id:uid(),anchor,name:k==='Comments'?c.title+(quote?' · “'+quote+'”':''):f.get('name'),chapter:k==='Comments'?c.id:null,other:f.get('other'),body:f.get('body'),date:f.get('date'),who:f.get('who'),time:f.get('time'),place:f.get('place'),kind:f.get('kind'),amount:null,x:el?.dataset.x,y:el?.dataset.y});if(save())go(k)};break}
 
 case 'close-dialog':modal.close();break;
 }}
 document.addEventListener("click",e=>{if(e.target.id==="atlas")execute("entry",{dataset:{x:100*e.offsetX/e.target.width,y:100*e.offsetY/e.target.height}})});
 document.addEventListener("change",async e=>{if(e.target.id!=="mapfile")return;let p=project();try{let img=await createImageBitmap(e.target.files[0]),scale=Math.min(1,1500/img.width,1500/img.height),canvas=document.createElement("canvas");canvas.width=img.width*scale;canvas.height=img.height*scale;canvas.getContext("2d").drawImage(img,0,0,canvas.width,canvas.height);p.map=canvas.toDataURL("image/jpeg",.85);save();render(current)}catch{toast("Choose a valid map image.")}});
 
-modalForm.addEventListener('submit',e=>{e.preventDefault();const f=new FormData(modalForm);modal.close();if(modalAction)modalAction(f)});
+modalForm.addEventListener('submit',e=>{e.preventDefault();const f=new FormData(modalForm);if($('#txn-kind')){
+ try{modalAction(f);modal.close()}catch(err){$('#txn-preview').textContent=err.message}
+ return
+}modal.close();if(modalAction)modalAction(f)});
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.cmd){const paper=$('#paper');paper?.focus();document.execCommand(b.dataset.cmd,false,null);saveEditor();return}if(b.dataset.go){go(b.dataset.go);return}if(b.dataset.act)execute(b.dataset.act,b)});
 document.addEventListener('mousedown',e=>{if(e.target.closest('[data-cmd],[data-act="comment"]'))e.preventDefault()});document.addEventListener('input',e=>{if(e.target.id==='paper')saveEditor();else if(e.target.id==='chapter-notes'&&chapter()){chapter().notes=e.target.value;save()}});
 document.addEventListener('change',e=>{const el=e.target;if(el.id==='block-style'){const p=$('#paper');p?.focus();document.execCommand('formatBlock',false,el.value);saveEditor()}if(el.id==='chapter-status'&&chapter()){chapter().status=el.value;save();toast('Chapter status saved.')}});
