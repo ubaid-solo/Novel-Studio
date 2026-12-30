@@ -541,7 +541,7 @@ case 'Book Preview':html=exportPage(p);break
 
 
 case 'Settings':html=settingsPage();break
-case 'Import Novel':html=head('Import novel','Bring an existing manuscript into your library.',btn('My novels','Dashboard'))+card('Choose a text manuscript','<p class="muted">TXT, Markdown and DOCX files are supported by Novel Studio.</p>'+act('Choose file','import',true));break;
+case 'Import Novel':html=head('Import novel','Bring an existing manuscript into your library.',btn('My novels','Dashboard'))+card('Choose a text manuscript','<p class="muted">Choose TXT, Markdown or DOCX. Markdown headings like # Chapter 1: Title create separate chapters.</p>'+act('Choose file','import',true));break;
 case 'Story Bible':case 'World':case 'Properties':case 'Connections':case 'Timeline':case 'Ledger':case 'Comments':{
 if(!p){html=head(current,'Start by creating a novel.',act('New novel','new-project',true));break}
 let rows=p.records?.[current]||[],extra='',intro={'Story Bible':'Characters, places, objects and facts.',World:'Place pins on an imported real or fictional map.',Properties:'Track assets, owners and changes.',Connections:'Record who knows whom and how.',Timeline:'Arrange events by story date.',Ledger:'Track story income and expenses in a single currency.',Comments:'Select text in Write to quote it in a comment.'}[current]
@@ -557,6 +557,33 @@ function go(page){const h='#'+encodeURIComponent(page);if(location.hash===h){ren
 function setCount(){const c=chapter(),out=$('#editor-count');if(out&&c)out.textContent=`${nf(wc(c.content))} words · ${nf(plain(c.content).length)} characters`;const st=$('#save-status');if(st)st.innerHTML=`<span class="dot"></span>${storageOK?'Saved locally':'Not saved ,  download a backup'}`}
 function saveEditor(){const el=$('#paper'),c=chapter();if(!el||!c)return;if(el.innerHTML.includes('\u2014')){let w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),n;while(n=w.nextNode())if(n.data.includes('\u2014'))n.data=n.data.replaceAll('\u2014',', ')}const original=c.content;c.content=safeContent(el.innerHTML).replaceAll("\u2014",", ");if(original!==c.content){let p=project();remap(p,c,original);}save();setCount()}
 function ask(title,fields,onSubmit,label='Save'){if(typeof modal.showModal!=='function'){toast('Your browser does not support this dialog.');return}$('#modal-title').textContent=title;$('#modal-fields').innerHTML=fields;$('#modal-submit').textContent=label;modalAction=onSubmit;modal.showModal();setTimeout(()=>modal.querySelector('input,textarea,select')?.focus(),0)}
+function chapterMarkdown(filename,source){
+ const text=source.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n')
+ const headings=[...text.matchAll(/^#{1,6}[ \t]+(?:\*\*)?Chapter[ \t]+(\d+)[ \t]*[:.-][ \t]*(.+?)\s*$/gim)]
+ if(!headings.length||text.slice(0,headings[0].index).trim())return null
+ const title=filename.replace(/\.md$/i,'').replace(/\s+Final\s*_\s*\d+\s+to\s+\d+\s*(?:\(Updated\))?$/i,'').trim()||'Imported novel'
+ const chapters=headings.map((h,i)=>{
+   const body=text.slice(h.index+h[0].length,headings[i+1]?.index??text.length).trim()
+   const content=body.split(/\n\s*\n/).map(block=>block.trim()==='\\*\\*\\*'?'<hr>':'<p>'+esc(block).replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>').replace(/\*([^*\n]+)\*/g,'<em>$1</em>').replace(/\n/g,'<br>')+'</p>').join('')
+   return {id:uid(),title:h[2].replace(/\*\*$/,'').replace(/\s*\(Updated\)$/i,'').trim()||'Chapter '+h[1],content,status:'Draft',scenes:[],notes:''}
+ })
+ return {id:uid(),title,chapters,author:'',archived:false,notes:[],lastChapter:chapters[0].id}
+}
+function importChapters(book){
+ if(data.projects.some(p=>p.title===book.title)&&!confirm('A novel with this title exists. Import as a separate copy?'))return
+ const previous=[data.projectId,data.chapterId]
+ data.projects.push(book)
+ data.projectId=book.id
+ data.chapterId=book.lastChapter
+ if(!save()){
+   data.projects.pop()
+   ;[data.projectId,data.chapterId]=previous
+   toast('Import cancelled. Check available browser storage.')
+   return
+ }
+ go('Writing Editor')
+ toast(book.chapters.length+' chapters imported.')
+}
 function addProject(title,content='<p></p>'){const id=uid(),ch=uid();data.projects.push({id,title,author:'',archived:false,chapters:[{id:ch,title:'Chapter 1',content,status:'Draft',scenes:[],notes:''}],notes:[]});data.projectId=id;data.chapterId=ch;save();go('Writing Editor')}
 
 function download(name,content,type){const u=URL.createObjectURL(new Blob([content],{type})),a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000)}
@@ -701,7 +728,7 @@ modalForm.addEventListener('submit',e=>{e.preventDefault();const f=new FormData(
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.cmd){const paper=$('#paper');paper?.focus();document.execCommand(b.dataset.cmd,false,null);saveEditor();return}if(b.dataset.go){go(b.dataset.go);return}if(b.dataset.act)execute(b.dataset.act,b)});
 document.addEventListener('mousedown',e=>{if(e.target.closest('[data-cmd],[data-act="comment"]'))e.preventDefault()});document.addEventListener('input',e=>{if(e.target.id==='paper')saveEditor();else if(e.target.id==='chapter-notes'&&chapter()){chapter().notes=e.target.value;save()}});
 document.addEventListener('change',e=>{const el=e.target;if(el.id==='block-style'){const p=$('#paper');p?.focus();document.execCommand('formatBlock',false,el.value);saveEditor()}if(el.id==='chapter-status'&&chapter()){chapter().status=el.value;save();toast('Chapter status saved.')}});
-$('#file-input').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;try{if(importMode==='import'&&/\.docx$/i.test(f.name)){await docxImport(f);return}const t=await f.text();if(importMode==='import'){addProject(f.name.replace(/\.[^.]+$/,''),t.split(/\n\s*\n/).map(s=>`<p>${esc(s).replace(/\n/g,'<br>')}</p>`).join(''))}else{const v=JSON.parse(t);if(!Array.isArray(v.projects)||!v.projects.every(p=>Array.isArray(p.chapters)&&Array.isArray(p.notes)&&typeof p.title==='string'))throw Error('Invalid backup');for(const p of v.projects){books(p.records?.Ledger||[]);for(let x of p.records?.Properties||[])ownership(x);for(let x of p.chapters)if(!Array.isArray(x.scenes))throw Error()}if(v.projects.some(p=>!p.chapters.every(c=>typeof c.content==='string'&&Array.isArray(c.scenes))||!p.notes.every(n=>typeof n.body==='string')||Object.values(p.records||{}).some(rows=>!Array.isArray(rows))))throw Error();if(!Array.isArray(v.trash)||!v.activity||!['Arial','Georgia','Times New Roman'].includes(v.font)||!Number.isFinite(v.fontSize))throw Error();JSON.parse(t,(k,x)=>{if(/id$/i.test(k)&&x!=null&&!/^[\w-]+$/.test(String(x)))throw Error();return x});if(confirm('Replace the current workspace with this backup?')){let old=data;download('before-restore.json',JSON.stringify(old),'application/json');data=migrateWorkspace({...fresh(),...v});if(!save()){data=old;return}applyTheme();go('Dashboard');toast('Backup restored.')}}}catch(err){toast('Could not import this file.')}});
+$('#file-input').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;try{if(importMode==='import'&&/\.docx$/i.test(f.name)){await docxImport(f);return}const t=await f.text();if(importMode==='import'){const book=/\.md$/i.test(f.name)&&chapterMarkdown(f.name,t);if(book){importChapters(book);return}addProject(f.name.replace(/\.[^.]+$/,''),t.split(/\n\s*\n/).map(s=>`<p>${esc(s).replace(/\n/g,'<br>')}</p>`).join(''))}else{const v=JSON.parse(t);if(!Array.isArray(v.projects)||!v.projects.every(p=>Array.isArray(p.chapters)&&Array.isArray(p.notes)&&typeof p.title==='string'))throw Error('Invalid backup');for(const p of v.projects){books(p.records?.Ledger||[]);for(let x of p.records?.Properties||[])ownership(x);for(let x of p.chapters)if(!Array.isArray(x.scenes))throw Error()}if(v.projects.some(p=>!p.chapters.every(c=>typeof c.content==='string'&&Array.isArray(c.scenes))||!p.notes.every(n=>typeof n.body==='string')||Object.values(p.records||{}).some(rows=>!Array.isArray(rows))))throw Error();if(!Array.isArray(v.trash)||!v.activity||!['Arial','Georgia','Times New Roman'].includes(v.font)||!Number.isFinite(v.fontSize))throw Error();JSON.parse(t,(k,x)=>{if(/id$/i.test(k)&&x!=null&&!/^[\w-]+$/.test(String(x)))throw Error();return x});if(confirm('Replace the current workspace with this backup?')){let old=data;download('before-restore.json',JSON.stringify(old),'application/json');data=migrateWorkspace({...fresh(),...v});if(!save()){data=old;return}applyTheme();go('Dashboard');toast('Backup restored.')}}}catch(err){toast('Could not import this file.')}});
 window.addEventListener('hashchange',()=>render(decodeURIComponent(location.hash.slice(1))||'Dashboard'));
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&document.body.classList.contains('focus')){document.body.classList.remove('focus');render('Writing Editor')}if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();saveEditor();save();toast(storageOK?'Saved locally.':'Local storage is unavailable.')}});
 applyTheme();render(decodeURIComponent(location.hash.slice(1))||'Dashboard');
